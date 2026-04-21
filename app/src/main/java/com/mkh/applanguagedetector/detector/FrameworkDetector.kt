@@ -3,22 +3,22 @@ package com.mkh.applanguagedetector.detector
 import com.mkh.applanguagedetector.model.FrameworkDetails
 import com.mkh.applanguagedetector.model.FrameworkType
 import java.io.File
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.Locale
 
 object FrameworkDetector {
 
     fun detectFramework(sourceDir: String): FrameworkDetails {
-        val file = File(sourceDir)
-        if (!file.exists()) return FrameworkDetails.NOT_SCANNED
+        return detectFrameworks(listOf(sourceDir))
+    }
 
+    fun detectFrameworks(paths: List<String>): FrameworkDetails {
         val markers = mutableListOf<String>()
         val libraries = mutableSetOf<String>()
         var detectedType = FrameworkType.UNKNOWN
         var language = "Unknown"
         var confidence = 0
         var frameworkVersion: String? = null
-        var languageVersion: String? = null
         var isObfuscated = false
         var dexCount = 0
         var abi = "Unknown"
@@ -26,146 +26,202 @@ object FrameworkDetector {
         val sizeMetrics = mutableMapOf<String, Long>()
 
         try {
-            ZipFile(file).use { zip ->
-                val entries = zip.entries().asSequence().toList()
-                val entryNames = entries.map { it.name }
-                val soFiles = entryNames.filter { it.endsWith(".so") }.map { it.substringAfterLast("/") }.toSet()
+            paths.forEach { path ->
+                val file = File(path)
+                if (!file.exists()) return@forEach
 
-                // 1. Size Metrics Calculation
-                var codeSize = 0L
-                var assetSize = 0L
-                var resSize = 0L
-                var nativeSize = 0L
+                ZipFile(file).use { zip ->
+                    val entries = zip.entries().asSequence().toList()
+                    val entryNames = entries.map { it.name }
+                    val soFiles = entryNames.filter { it.endsWith(".so") }.map { it.substringAfterLast("/") }.toSet()
 
-                entries.forEach { entry ->
-                    val size = entry.size
-                    when {
-                        entry.name.endsWith(".dex") -> codeSize += size
-                        entry.name.startsWith("assets/") -> assetSize += size
-                        entry.name.startsWith("res/") || entry.name == "resources.arsc" -> resSize += size
-                        entry.name.endsWith(".so") -> nativeSize += size
+                    if (entryNames.any { it.contains("split_config") }) isBundle = true
+
+                    // 1. Size Metrics
+                    var codeSize = 0L
+                    var assetSize = 0L
+                    var resSize = 0L
+                    var nativeSize = 0L
+
+                    entries.forEach { entry ->
+                        val size = entry.size
+                        when {
+                            entry.name.endsWith(".dex") -> codeSize += size
+                            entry.name.startsWith("assets/") -> assetSize += size
+                            entry.name.startsWith("res/") || entry.name == "resources.arsc" -> resSize += size
+                            entry.name.endsWith(".so") -> nativeSize += size
+                        }
                     }
-                }
-                sizeMetrics["Code"] = codeSize
-                sizeMetrics["Assets"] = assetSize
-                sizeMetrics["Resources"] = resSize
-                sizeMetrics["Native Libs"] = nativeSize
+                    sizeMetrics["Code"] = sizeMetrics.getOrDefault("Code", 0L) + codeSize
+                    sizeMetrics["Assets"] = sizeMetrics.getOrDefault("Assets", 0L) + assetSize
+                    sizeMetrics["Resources"] = sizeMetrics.getOrDefault("Resources", 0L) + resSize
+                    sizeMetrics["Native Libs"] = sizeMetrics.getOrDefault("Native Libs", 0L) + nativeSize
 
-                // 2. ABI & Architecture Detection
-                val abiList = entryNames.filter { it.startsWith("lib/") }
-                    .map { it.split("/")[1] }
-                    .distinct()
-                abi = if (abiList.isNotEmpty()) abiList.joinToString(", ") else "Universal/No Native"
-
-                // 2. Package Type & DEX Analysis
-                isBundle = entryNames.any { it.contains("split_config") }
-                dexCount = entryNames.count { it.endsWith(".dex") }
-                
-                // 3. Obfuscation Detection (Heuristic)
-                isObfuscated = entryNames.any { it.matches(Regex(".*/[a-z]\\.class")) } || 
-                               entryNames.any { it.contains("proguard") } ||
-                               (dexCount > 1 && !entryNames.any { it.contains("androidx/compose") })
-
-                // 4. Flutter Detection & Package Extraction
-                if (soFiles.contains("libflutter.so") || soFiles.contains("libapp.so")) {
-                    detectedType = FrameworkType.FLUTTER
-                    language = "Dart"
-                    confidence = 100
-                    markers.add("Found libflutter.so")
-                    
-                    // Detect Flutter/Dart Versions
-                    frameworkVersion = detectFlutterVersion(zip, entryNames)
-                    languageVersion = detectDartVersion(zip, entryNames)
-
-                    // Senior Way: Dynamic package extraction from assets and plugins
-                    extractFlutterPackages(entryNames, soFiles, libraries)
-                }
-                // 2. React Native Detection (Hermes, JSC, Expo)
-                else if (soFiles.contains("libreactnativejni.so") || entryNames.any { it.contains("assets/index.android.bundle") }) {
-                    detectedType = FrameworkType.REACT_NATIVE
-                    language = "JavaScript / TypeScript"
-                    confidence = 100
-                    
-                    if (soFiles.contains("libhermes.so")) markers.add("Engine: Hermes")
-                    else if (soFiles.contains("libjsc.so")) markers.add("Engine: JavaScriptCore")
-                    
-                    if (entryNames.any { it.contains("expo") }) {
-                        markers.add("Framework: Expo")
-                        libraries.add("Expo")
+                    // 2. ABI detection
+                    val abiList = entryNames.filter { it.startsWith("lib/") }
+                        .map { it.split("/")[1] }
+                        .distinct()
+                    if (abiList.isNotEmpty()) {
+                        val currentAbis = if (abi == "Unknown") emptySet() else abi.split(", ").toSet()
+                        abi = (currentAbis + abiList).distinct().joinToString(", ")
                     }
-                    
-                    extractReactNativePackages(entryNames, soFiles, libraries)
-                }
-                // 3. Unity Detection
-                else if (soFiles.contains("libunity.so") || entryNames.any { it.contains("assets/bin/Data") }) {
-                    detectedType = FrameworkType.UNITY
-                    language = "C#"
-                    confidence = 100
-                    markers.add("Found Unity engine")
-                    libraries.addAll(soFiles.filter { it.contains("unity") })
-                }
-                // 4. Jetpack Compose Detection
-                else if (entryNames.any { it.contains("META-INF/androidx.compose") }) {
-                    detectedType = FrameworkType.COMPOSE
-                    language = "Kotlin"
-                    confidence = 100
-                    libraries.add("Jetpack Compose")
-                    libraries.add("Material 3")
-                }
-                // 5. Xamarin / MAUI Detection
-                else if (soFiles.contains("libmonodroid.so") || entryNames.any { it.contains("assemblies/") }) {
-                    detectedType = FrameworkType.XAMARIN
-                    language = "C#"
-                    confidence = 95
-                    if (entryNames.any { it.contains("Microsoft.Maui") }) {
-                        markers.add("Framework: .NET MAUI")
-                        libraries.add("MAUI")
-                    } else {
-                        markers.add("Framework: Xamarin.Forms")
-                    }
-                }
-                // 6. Cordova / PhoneGap / Ionic
-                else if (entryNames.any { it.contains("assets/www/cordova.js") || it.contains("assets/www/index.html") }) {
-                    val content = entryNames.filter { it.startsWith("assets/www/") }
-                    detectedType = if (content.any { it.contains("ionic") }) FrameworkType.CAPACITOR else FrameworkType.IONIC_CORDOVA
-                    language = "Web Tech (JS/TS)"
-                    confidence = 90
-                    markers.add("Hybrid Web Container")
-                }
-                // 7. KMP (Kotlin Multiplatform)
-                else if (soFiles.contains("libnative.so") && entryNames.any { it.contains("kotlin") }) {
-                    detectedType = FrameworkType.KMP
-                    language = "Kotlin"
-                    confidence = 85
-                    libraries.add("Kotlin Multiplatform")
-                }
-                // Default to Native
-                else {
-                    detectedType = FrameworkType.NATIVE
-                    val isKotlin = entryNames.any { it.contains("kotlin/") }
-                    language = if (isKotlin) "Kotlin" else "Java"
-                    confidence = 90
-                    
-                    if (isKotlin) {
-                        languageVersion = detectKotlinVersion(zip, entryNames)
-                    }
-                }
 
-                // Global Senior Library Scanner (Iterate once for all markers)
-                scanGlobalLibraries(entryNames, soFiles, libraries)
+                    dexCount += entryNames.count { it.endsWith(".dex") }
+                    
+                    // 3. Deep Framework Detection
+                    
+                    // --- FLUTTER ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE || detectedType == FrameworkType.FLUTTER) {
+                        if (soFiles.contains("libflutter.so") || soFiles.contains("libapp.so") || 
+                            entryNames.any { it.contains("flutter_assets") }) {
+                            detectedType = FrameworkType.FLUTTER
+                            language = "Dart"
+                            confidence = 100
+                            if (!markers.contains("Flutter Engine")) markers.add("Flutter Engine")
+                            frameworkVersion = frameworkVersion ?: detectFlutterVersion(zip, entryNames)
+                            extractFlutterPackages(zip, entryNames, soFiles, libraries)
+                        }
+                    }
+
+                    // --- REACT NATIVE ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.contains("libreactnativejni.so") || soFiles.contains("libhermes.so") || 
+                            entryNames.any { it.contains("index.android.bundle") }) {
+                            detectedType = FrameworkType.REACT_NATIVE
+                            language = "JavaScript"
+                            confidence = 100
+                            if (soFiles.contains("libhermes.so")) markers.add("Hermes Engine")
+                            extractReactNativePackages(entryNames, soFiles, libraries)
+                        }
+                    }
+
+                    // --- UNITY ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.contains("libunity.so") || entryNames.any { it.contains("assets/bin/Data/") }) {
+                            detectedType = FrameworkType.UNITY
+                            language = "C#"
+                            confidence = 100
+                            markers.add("Unity Engine")
+                        }
+                    }
+
+                    // --- MAUI / XAMARIN ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.contains("libmonosgen-2.0.so") || entryNames.any { it.contains("Xamarin.Forms") }) {
+                            if (entryNames.any { it.contains("Microsoft.Maui") }) {
+                                detectedType = FrameworkType.MAUI
+                                language = "C# (MAUI)"
+                            } else {
+                                detectedType = FrameworkType.XAMARIN
+                                language = "C#"
+                            }
+                            confidence = 100
+                        }
+                    }
+
+                    // --- GODOT ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.contains("libgodot_android.so") || entryNames.any { it.endsWith(".pck") }) {
+                            detectedType = FrameworkType.GODOT
+                            language = "GDScript/C#"
+                            confidence = 100
+                        }
+                    }
+
+                    // --- UNREAL ENGINE ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.any { it.contains("libUE4.so") || it.contains("libUnreal.so") }) {
+                            detectedType = FrameworkType.UNREAL
+                            language = "C++"
+                            confidence = 100
+                        }
+                    }
+
+                    // --- COCOS2D ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.contains("libcocos2dlua.so") || soFiles.contains("libcocos2djs.so") || soFiles.contains("libcocos2dcpp.so")) {
+                            detectedType = FrameworkType.COCOS2D
+                            language = if (soFiles.contains("libcocos2dlua.so")) "Lua" else if (soFiles.contains("libcocos2djs.so")) "JavaScript" else "C++"
+                            confidence = 100
+                        }
+                    }
+
+                    // --- NATIVESCRIPT ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.contains("libNativeScript.so") || entryNames.any { it.contains("assets/app/tns_modules") }) {
+                            detectedType = FrameworkType.NATIVESCRIPT
+                            language = "JavaScript/TypeScript"
+                            confidence = 100
+                        }
+                    }
+
+                    // --- KMP (KOTLIN MULTIPLATFORM) ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (entryNames.any { it.contains("libshared.so") || it.contains("composeApp") }) {
+                            detectedType = FrameworkType.KMP
+                            language = "Kotlin"
+                            confidence = 90
+                            markers.add("Kotlin Multiplatform")
+                        }
+                    }
+
+                    // --- QT ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (soFiles.contains("libplugins_platforms_android_libqtforandroid.so") || soFiles.contains("libQt5Core.so") || soFiles.contains("libQt6Core.so")) {
+                            detectedType = FrameworkType.QT
+                            language = "C++"
+                            confidence = 100
+                        }
+                    }
+
+                    // --- ADOBE AIR ---
+                    if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                        if (entryNames.any { it.contains("assets/META-INF/AIR/") } || soFiles.contains("lib_adobe_air.so")) {
+                            detectedType = FrameworkType.AIR
+                            language = "ActionScript"
+                            confidence = 100
+                        }
+                    }
+
+                    // --- JETPACK COMPOSE ---
+                    if (entryNames.any { it.contains("androidx.compose") || it.contains("META-INF/androidx.compose") }) {
+                        if (detectedType == FrameworkType.UNKNOWN || detectedType == FrameworkType.NATIVE) {
+                            detectedType = FrameworkType.COMPOSE
+                            language = "Kotlin"
+                            confidence = 100
+                            libraries.add("Jetpack Compose")
+                        }
+                    }
+
+                    // --- NATIVE DETECTION (KOTLIN VS JAVA) ---
+                    if (detectedType == FrameworkType.UNKNOWN) {
+                        val hasKotlin = entryNames.any { it.contains("kotlin/") || it.contains("kotlinx/") || it.contains("META-INF/kotlin") }
+                        if (dexCount > 0 || soFiles.isNotEmpty()) {
+                            detectedType = FrameworkType.NATIVE
+                            language = if (hasKotlin) "Kotlin" else "Java"
+                            confidence = 95
+                        }
+                    }
+
+                    // Obfuscation check
+                    if (!isObfuscated) {
+                        isObfuscated = entryNames.any { it.contains("proguard") || it.contains("mapping.txt") }
+                    }
+
+                    scanGlobalLibraries(entryNames, soFiles, libraries)
+                }
             }
         } catch (e: Exception) {
-            return FrameworkDetails(FrameworkType.UNKNOWN, 0, listOf("Error: ${e.message}"), "Error")
+            markers.add("Scan Error: ${e.message}")
         }
 
         return FrameworkDetails(
-            type = detectedType,
-            confidence = confidence,
-            markers = markers,
-            language = language,
+            type = if (detectedType == FrameworkType.UNKNOWN && dexCount > 0) FrameworkType.NATIVE else detectedType,
+            confidence = if (confidence == 0 && dexCount > 0) 90 else confidence,
+            markers = markers.distinct(),
+            language = if (language == "Unknown" && dexCount > 0) "Java/Kotlin" else language,
             libraries = libraries.toList().sorted(),
             frameworkVersion = frameworkVersion,
-            languageVersion = languageVersion,
             isObfuscated = isObfuscated,
             dexCount = dexCount,
             abi = abi,
@@ -175,116 +231,82 @@ object FrameworkDetector {
     }
 
     private fun detectFlutterVersion(zip: ZipFile, entries: List<String>): String? {
-        // Try to find version in version.json
         entries.find { it.endsWith("version.json") }?.let { name ->
             zip.getEntry(name)?.let { entry ->
-                zip.getInputStream(entry).bufferedReader().use { reader ->
-                    val content = reader.readText()
-                    // Simple regex to find "flutter_version": "x.x.x"
-                    val regex = "\"flutter_version\"\\s*:\\s*\"([^\"]+)\"".toRegex()
-                    return regex.find(content)?.groupValues?.get(1)
-                }
+                try {
+                    zip.getInputStream(entry).bufferedReader().use { reader ->
+                        val content = reader.readText()
+                        val regex = "\"flutter_version\"\\s*:\\s*\"([^\"]+)\"".toRegex()
+                        return regex.find(content)?.groupValues?.get(1)
+                    }
+                } catch (e: Exception) { null }
             }
         }
         return null
     }
 
-    private fun detectDartVersion(zip: ZipFile, entries: List<String>): String? {
-        // Dart version is often embedded in libflutter.so, but hard to read without native tools
-        // We can check for dart-sdk markers if available
-        return null 
-    }
-
-    private fun detectKotlinVersion(zip: ZipFile, entries: List<String>): String? {
-        entries.find { it.contains("kotlin-stdlib") && it.endsWith(".version") }?.let { name ->
-            zip.getEntry(name)?.let { entry ->
-                zip.getInputStream(entry).bufferedReader().use { it.readText().trim() }
-            }
-        }
-        return null
-    }
-
-    private fun extractFlutterPackages(entries: List<String>, soFiles: Set<String>, libs: MutableSet<String>) {
-        // Dynamic extraction from asset paths
+    private fun extractFlutterPackages(zip: ZipFile, entries: List<String>, soFiles: Set<String>, libs: MutableSet<String>) {
+        // 1. Direct package folder markers
         entries.forEach { entry ->
             if (entry.startsWith("assets/flutter_assets/packages/")) {
                 val pkg = entry.substringAfter("packages/").substringBefore("/")
-                if (pkg.isNotEmpty()) {
-                    libs.add(pkg.replace("_", " ").split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } })
+                if (pkg.isNotEmpty() && pkg != "flutter") {
+                    libs.add("flutter:$pkg")
                 }
             }
         }
-        // Extract from plugin .so files
-        soFiles.forEach { so ->
-            if (so.startsWith("lib") && so != "libflutter.so" && so != "libapp.so") {
-                val name = so.removePrefix("lib").removeSuffix(".so")
-                libs.add(name.split("_").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } })
+        
+        // 2. Scan AssetManifest.json for more hidden packages
+        entries.find { it.endsWith("AssetManifest.json") }?.let { name ->
+            zip.getEntry(name)?.let { entry ->
+                try {
+                    zip.getInputStream(entry).bufferedReader().use { reader ->
+                        val content = reader.readText()
+                        val regex = "packages/([^/]+)/".toRegex()
+                        regex.findAll(content).forEach { match ->
+                            val pkg = match.groupValues[1]
+                            if (pkg != "flutter") libs.add("flutter:$pkg")
+                        }
+                    }
+                } catch (e: Exception) {}
             }
         }
-        
-        // Markers for popular packages that don't have assets/so files
-        if (entries.any { it.contains("provider") }) libs.add("Provider")
-        if (entries.any { it.contains("riverpod") }) libs.add("Riverpod")
-        if (entries.any { it.contains("getx") }) libs.add("GetX")
+
+        // 3. Extract from plugin so files
+        soFiles.forEach { so ->
+            if (so.startsWith("lib") && (so.endsWith("_plugin.so") || so.contains("flutter_plugin"))) {
+                val name = so.removePrefix("lib").removeSuffix("_plugin.so").replace("_plugin", "")
+                libs.add("flutter:$name")
+            }
+        }
     }
 
     private fun extractReactNativePackages(entries: List<String>, soFiles: Set<String>, libs: MutableSet<String>) {
-        val markers = mapOf(
-            "reanimated" to "Reanimated",
-            "gesturehandler" to "Gesture Handler",
-            "screens" to "Screens",
-            "navigation" to "React Navigation",
-            "vectoricons" to "Vector Icons",
-            "lottie" to "Lottie (RN)"
-        )
-        
-        entries.forEach { entry ->
-            markers.forEach { (key, value) ->
-                if (entry.contains(key, ignoreCase = true)) libs.add(value)
-            }
-        }
+        if (soFiles.contains("libhermes.so")) libs.add("Hermes Engine")
+        if (entries.any { it.contains("expo") }) libs.add("Expo Framework")
     }
 
     private fun scanGlobalLibraries(entries: List<String>, soFiles: Set<String>, libs: MutableSet<String>) {
-        val commonMarkers = mapOf(
+        val rules = mapOf(
             "firebase" to "Firebase",
             "okhttp3" to "OkHttp",
             "retrofit2" to "Retrofit",
-            "androidx/room" to "Room",
-            "dagger/hilt" to "Hilt",
-            "com/google/dagger" to "Dagger",
-            "org/koin" to "Koin",
-            "com/bumptech/glide" to "Glide",
-            "coil/" to "Coil",
-            "airbnb/lottie" to "Lottie",
-            "google/gson" to "Gson",
-            "kotlinx/serialization" to "Kotlinx Serialization",
-            "kotlinx/coroutines" to "Coroutines",
-            "io/reactivex" to "RxJava",
-            "admob" to "AdMob",
-            "com/google/android/gms/maps" to "Google Maps",
-            "com/google/android/gms/location" to "Google Location",
-            "androidx/navigation" to "Jetpack Navigation",
-            "androidx/paging" to "Paging",
-            "androidx/work" to "WorkManager",
-            "io/ktor" to "Ktor",
+            "androidx/room" to "Room DB",
+            "dagger/hilt" to "Hilt DI",
+            "glide" to "Glide",
+            "coil" to "Coil",
+            "lottie" to "Lottie",
+            "admob" to "Google AdMob",
             "facebook" to "Facebook SDK",
             "adjust" to "Adjust",
             "appsflyer" to "AppsFlyer",
-            "unity3d/ads" to "Unity Ads",
-            "com/squareup/picasso" to "Picasso",
-            "io/realm" to "Realm",
-            "com/bugsnag" to "Bugsnag",
-            "com/instabug" to "Instabug"
+            "instabug" to "Instabug",
+            "bugsnag" to "Bugsnag"
         )
-
-        // Single pass search for efficiency
         entries.forEach { entry ->
-            commonMarkers.forEach { (marker, name) ->
+            rules.forEach { (marker, name) ->
                 if (entry.contains(marker, ignoreCase = true)) libs.add(name)
             }
         }
-        
-        if (soFiles.any { it.contains("sqlite") }) libs.add("SQLite")
     }
 }

@@ -1,11 +1,11 @@
 package com.mkh.applanguagedetector.model
 
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
 
 data class AppInfo(
     val packageName: String,
     val appName: String,
-    val icon: Drawable?,
+    val icon: Bitmap?,
     val sourceDir: String,
     val framework: FrameworkDetails = FrameworkDetails.NOT_SCANNED,
     val version: String = "",
@@ -50,5 +50,10 @@ enum class FrameworkType {
     UNREAL,
     COCOS2D,
     NATIVESCRIPT,
+    CORONA,
+    TITANIUM,
+    MAUI,
+    QT,
+    AIR,
     UNKNOWN
 }

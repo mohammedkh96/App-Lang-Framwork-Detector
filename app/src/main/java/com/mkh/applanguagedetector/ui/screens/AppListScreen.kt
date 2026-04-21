@@ -181,15 +181,14 @@ fun AppListScreen(
                                 onClick = { selectedFramework = null }
                             )
                         }
-                        FrameworkType.values().filter { it != FrameworkType.UNKNOWN }.forEach { type ->
+                        FrameworkType.entries.filter { it != FrameworkType.UNKNOWN }.forEach { type ->
                             val count = apps.count { it.framework.type == type }
                             if (count > 0) {
                                 item {
                                     FilterTab(
                                         text = type.name,
                                         selected = selectedFramework == type,
-                                        onClick = { selectedFramework = type },
-                                        color = getFrameworkColor(type)
+                                        onClick = { selectedFramework = type }
                                     )
                                 }
                             }
@@ -386,26 +385,6 @@ fun SocialButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: S
 
 @Composable
 fun AppItem(app: AppInfo, onClick: () -> Unit, onExtract: () -> Unit) {
-    val iconBitmap = remember(app.icon) {
-        app.icon?.let { drawable ->
-            try {
-                if (drawable is BitmapDrawable) {
-                    drawable.bitmap.asImageBitmap()
-                } else {
-                    val width = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 100
-                    val height = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else 100
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bitmap)
-                    drawable.setBounds(0, 0, canvas.width, canvas.height)
-                    drawable.draw(canvas)
-                    bitmap.asImageBitmap()
-                }
-            } catch (e: Exception) {
-                null
-            }
-        }
-    }
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -441,9 +420,9 @@ fun AppItem(app: AppInfo, onClick: () -> Unit, onExtract: () -> Unit) {
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (iconBitmap != null) {
+                if (app.icon != null) {
                     androidx.compose.foundation.Image(
-                        bitmap = iconBitmap,
+                        bitmap = app.icon.asImageBitmap(),
                         contentDescription = app.appName,
                         modifier = Modifier.size(44.dp)
                     )
@@ -471,7 +450,7 @@ fun AppItem(app: AppInfo, onClick: () -> Unit, onExtract: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (app.framework.type == FrameworkType.UNKNOWN) "Detecting..." else app.framework.language,
+                    text = if (app.framework.type == FrameworkType.UNKNOWN && app.framework.language == "Not Scanned") "Scanning..." else app.framework.language,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
