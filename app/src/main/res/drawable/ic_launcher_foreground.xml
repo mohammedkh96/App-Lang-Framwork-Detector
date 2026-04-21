@@ -1,0 +1,39 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Glowing Search Icon Body -->
+    <path
+        android:pathData="M78.5,73.5 L65.5,60.5 C68.8,56.5 70.8,51.3 70.8,45.7 C70.8,31.9 59.6,20.7 45.7,20.7 C31.9,20.7 20.7,31.9 20.7,45.7 C20.7,59.6 31.9,70.8 45.7,70.8 C51.3,70.8 56.5,68.8 60.5,65.5 L73.5,78.5 C74.8,79.8 77,79.8 78.5,78.5 C79.8,77.2 79.8,74.8 78.5,73.5 Z"
+        android:strokeWidth="5"
+        android:strokeColor="#00F0FF"
+        android:strokeLineCap="round" />
+
+    <!-- Inner Glass / Circuit Detail -->
+    <path
+        android:pathData="M45.7,30.7 C37.4,30.7 30.7,37.4 30.7,45.7 C30.7,54 37.4,60.7 45.7,60.7 C54,60.7 60.7,54 60.7,45.7 C60.7,37.4 54,30.7 45.7,30.7 Z"
+        android:fillColor="#1AFFFFFF" />
+
+    <!-- Circuit Nodes (Modern Squares) -->
+    <path
+        android:pathData="M38,40 h6 v6 h-6 z M48,40 h6 v6 h-6 z M38,50 h6 v6 h-6 z M48,50 h6 v6 h-6 z"
+        android:fillColor="#00F0FF" />
+
+    <!-- Connecting Circuit Lines -->
+    <path
+        android:pathData="M44,43 h4 M41,46 v4 M51,46 v4 M44,53 h4"
+        android:strokeWidth="1.5"
+        android:strokeColor="#00F0FF"
+        android:strokeLineCap="round" />
+
+    <!-- High-End Gloss Reflection -->
+    <path
+        android:pathData="M35,35 Q40,30 50,35"
+        android:strokeWidth="2"
+        android:strokeColor="#80FFFFFF"
+        android:strokeLineCap="round" />
+
+</vector>
